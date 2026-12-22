@@ -1,0 +1,5 @@
+# Pinned ingestion dependencies installed into the Airflow container.
+# These stay lightweight so they do not conflict with Airflow core packages.
+requests==2.34.2
+PyYAML==6.0.5
+psycopg2-binary==2.9.13

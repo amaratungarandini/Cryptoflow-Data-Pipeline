@@ -1,0 +1,24 @@
+# List of 20 popular CoinGecko coin IDs tracked by CryptoFlow.
+# You can check any ID at https://api.coingecko.com/api/v3/coins/list
+# One call to /coins/markets fetches all of these coins at once.
+coins:
+  - bitcoin
+  - ethereum
+  - tether
+  - binancecoin
+  - solana
+  - ripple
+  - usd-coin
+  - cardano
+  - dogecoin
+  - tron
+  - chainlink
+  - avalanche-2
+  - polkadot
+  - litecoin
+  - bitcoin-cash
+  - stellar
+  - uniswap
+  - shiba-inu
+  - near
+  - sui

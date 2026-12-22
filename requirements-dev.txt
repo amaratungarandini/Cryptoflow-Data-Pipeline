@@ -1,0 +1,5 @@
+# Local development and test dependencies
+pytest==9.0.0
+requests==2.34.2
+PyYAML==6.0.5
+psycopg2-binary==2.9.13
