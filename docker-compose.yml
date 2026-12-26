@@ -1,0 +1,215 @@
+# ============================================================
+# CryptoFlow - Lightweight Local Data Engineering Stack
+# Services:
+#   - postgres (1 container with 3 DBs: warehouse, airflow, metabase)
+#   - airflow-init (one-time DB migration + auth setup)
+#   - airflow-apiserver (Web UI & REST API on http://localhost:8080)
+#   - airflow-scheduler (runs tasks using LocalExecutor)
+#   - airflow-dag-processor (parses DAG files)
+#   - metabase (BI dashboard on http://localhost:3000)
+# No Celery, no Redis, no extra heavy services.
+# ============================================================
+
+x-airflow-common: &airflow-common
+  build:
+    context: .
+    dockerfile: Dockerfile
+  image: cryptoflow-airflow:3.4.1
+  user: "${AIRFLOW_UID:-50000}:0"
+  environment: &airflow-common-env
+    # --- Airflow core & executor ---
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__CORE__PARALLELISM: "4"
+    AIRFLOW__CORE__MAX_ACTIVE_TASKS_PER_DAG: "2"
+    AIRFLOW__CORE__FERNET_KEY: "${AIRFLOW_FERNET_KEY:-}"
+
+    # --- Airflow metadata database (separate DB inside postgres container) ---
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: "postgresql+psycopg://${AIRFLOW_DB_USER}:${AIRFLOW_DB_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${AIRFLOW_DB_NAME}"
+
+    # --- Airflow 3 API, JWT & SimpleAuthManager ---
+    AIRFLOW__API__SECRET_KEY: "${AIRFLOW_API_SECRET_KEY}"
+    AIRFLOW__API_AUTH__JWT_SECRET: "${AIRFLOW_JWT_SECRET}"
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: "http://airflow-apiserver:8080/execution/"
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: "${AIRFLOW_ADMIN_USER:-admin}:admin"
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: "/opt/airflow/auth/passwords.json"
+
+    # --- CryptoFlow app settings (read by Python code & dbt) ---
+    COINGECKO_API_KEY: "${COINGECKO_API_KEY}"
+    COINGECKO_BASE_URL: "${COINGECKO_BASE_URL:-https://api.coingecko.com/api/v3}"
+    COINGECKO_VS_CURRENCY: "${COINGECKO_VS_CURRENCY:-usd}"
+    POSTGRES_HOST: "${POSTGRES_HOST:-postgres}"
+    POSTGRES_PORT: "${POSTGRES_PORT:-5432}"
+    POSTGRES_USER: "${POSTGRES_USER}"
+    POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+    POSTGRES_DB: "${POSTGRES_DB:-warehouse}"
+    CRYPTOFLOW_COINS_CONFIG: "/opt/airflow/config/coins.yml"
+    ALERT_THRESHOLD_PCT: "${ALERT_THRESHOLD_PCT:-3.0}"
+    ALERT_COOLDOWN_MINUTES: "${ALERT_COOLDOWN_MINUTES:-60}"
+    TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
+    TELEGRAM_CHAT_ID: "${TELEGRAM_CHAT_ID:-}"
+    DBT_PROFILES_DIR: "/opt/airflow/dbt"
+  volumes:
+    - ./airflow/dags:/opt/airflow/dags
+    - ./src:/opt/airflow/src:ro
+    - ./config:/opt/airflow/config:ro
+    - ./dbt:/opt/airflow/dbt
+    - airflow-logs:/opt/airflow/logs
+    - airflow-auth:/opt/airflow/auth
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:19.0-alpine
+    container_name: cryptoflow-postgres
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      POSTGRES_DB: "${POSTGRES_DB:-warehouse}"
+      # Extra env vars used by sql/01_init_databases.sh on first start
+      AIRFLOW_DB_NAME: "${AIRFLOW_DB_NAME:-airflow}"
+      AIRFLOW_DB_USER: "${AIRFLOW_DB_USER:-airflow}"
+      AIRFLOW_DB_PASSWORD: "${AIRFLOW_DB_PASSWORD}"
+      METABASE_DB_NAME: "${METABASE_DB_NAME:-metabase}"
+      METABASE_DB_USER: "${METABASE_DB_USER:-metabase}"
+      METABASE_DB_PASSWORD: "${METABASE_DB_PASSWORD}"
+    ports:
+      # Use 5433 on your PC by default so it does not clash with a local Postgres on 5432.
+      # Containers inside Docker still talk to postgres:5432.
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432"
+    volumes:
+      # PostgreSQL 18+ stores data inside a versioned subfolder under /var/lib/postgresql
+      - postgres-data:/var/lib/postgresql
+      - ./sql/01_init_databases.sh:/docker-entrypoint-initdb.d/01_init_databases.sh:ro
+      - ./sql/02_init_warehouse.sql:/docker-entrypoint-initdb.d/02_init_warehouse.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB:-warehouse}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    mem_limit: 512m
+    restart: unless-stopped
+
+  airflow-init:
+    <<: *airflow-common
+    container_name: cryptoflow-airflow-init
+    # Run init as root briefly so named volumes always have the right owner.
+    user: "0:0"
+    environment:
+      <<: *airflow-common-env
+      AIRFLOW_UID: "${AIRFLOW_UID:-50000}"
+      AIRFLOW_ADMIN_USER: "${AIRFLOW_ADMIN_USER:-admin}"
+      AIRFLOW_ADMIN_PASSWORD: "${AIRFLOW_ADMIN_PASSWORD}"
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        set -euo pipefail
+        mkdir -p /opt/airflow/auth /opt/airflow/logs
+        chown -R "${AIRFLOW_UID:-50000}:0" /opt/airflow/auth /opt/airflow/logs
+        python -c '
+        import json, os
+        uid = int(os.environ.get("AIRFLOW_UID", "50000"))
+        user = os.environ.get("AIRFLOW_ADMIN_USER", "admin")
+        password = os.environ.get("AIRFLOW_ADMIN_PASSWORD", "")
+        if not password:
+            raise SystemExit("AIRFLOW_ADMIN_PASSWORD must be set in .env")
+        path = "/opt/airflow/auth/passwords.json"
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({user: password}, f)
+        os.chown(path, uid, 0)
+        os.chmod(path, 0o600)
+        print("Airflow auth file prepared for user:", user)
+        '
+        su -s /bin/bash airflow -c "airflow db migrate"
+    restart: "no"
+
+  airflow-apiserver:
+    <<: *airflow-common
+    container_name: cryptoflow-airflow-apiserver
+    command: api-server
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    mem_limit: 1024m
+    restart: unless-stopped
+
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: cryptoflow-airflow-scheduler
+    command: scheduler
+    healthcheck:
+      test: ["CMD-SHELL", "airflow jobs check --job-type SchedulerJob --local"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    mem_limit: 1024m
+    restart: unless-stopped
+
+  airflow-dag-processor:
+    <<: *airflow-common
+    container_name: cryptoflow-airflow-dag-processor
+    command: dag-processor
+    healthcheck:
+      test: ["CMD-SHELL", "airflow jobs check --job-type DagProcessorJob --local"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    mem_limit: 768m
+    restart: unless-stopped
+
+  metabase:
+    image: metabase/metabase:v0.66.2
+    container_name: cryptoflow-metabase
+    environment:
+      MB_DB_TYPE: postgres
+      MB_DB_DBNAME: "${METABASE_DB_NAME:-metabase}"
+      MB_DB_PORT: "${POSTGRES_PORT:-5432}"
+      MB_DB_USER: "${METABASE_DB_USER:-metabase}"
+      MB_DB_PASS: "${METABASE_DB_PASSWORD}"
+      MB_DB_HOST: "${POSTGRES_HOST:-postgres}"
+      JAVA_OPTS: "-Xmx1g -Xms512m"
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail -s http://localhost:3000/api/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 1536m
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  airflow-logs:
+  airflow-auth:
