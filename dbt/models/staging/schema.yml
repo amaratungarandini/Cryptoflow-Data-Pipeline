@@ -1,0 +1,28 @@
+version: 2
+
+models:
+  - name: stg_crypto_prices
+    description: "Cleaned, typed, and deduplicated crypto price snapshots from raw.crypto_prices."
+    columns:
+      - name: snapshot_id
+        description: "Deterministic MD5 key built from coin_id and last_updated."
+        data_tests:
+          - not_null
+          - unique
+      - name: coin_id
+        description: "Standardized lowercase CoinGecko coin ID."
+        data_tests:
+          - not_null
+      - name: symbol
+        description: "Standardized uppercase ticker symbol (for example: BTC)."
+        data_tests:
+          - not_null
+      - name: current_price
+        description: "Cleaned USD spot price guaranteed to be greater than 0."
+        data_tests:
+          - not_null
+          - positive_value
+      - name: last_updated
+        description: "UTC timestamp of the price snapshot."
+        data_tests:
+          - not_null

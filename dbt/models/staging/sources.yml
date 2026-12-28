@@ -1,0 +1,29 @@
+version: 2
+
+sources:
+  - name: raw
+    database: "{{ env_var('POSTGRES_DB', 'warehouse') }}"
+    schema: raw
+    description: "Raw cryptocurrency market snapshots loaded directly from the CoinGecko API."
+    tables:
+      - name: crypto_prices
+        description: "One row per coin per fetch. Duplicates are prevented with UNIQUE (coin_id, last_updated)."
+        config:
+          loaded_at_field: ingested_at
+          freshness:
+            warn_after: {count: 30, period: minute}
+            error_after: {count: 2, period: hour}
+        columns:
+          - name: coin_id
+            description: "CoinGecko unique identifier for the coin (for example: bitcoin)."
+            data_tests:
+              - not_null
+          - name: current_price
+            description: "Raw spot price in USD reported by CoinGecko."
+            data_tests:
+              - not_null
+              - positive_value
+          - name: last_updated
+            description: "Timestamp when CoinGecko last updated the market data."
+            data_tests:
+              - not_null

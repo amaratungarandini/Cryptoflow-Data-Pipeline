@@ -1,0 +1,99 @@
+version: 2
+
+models:
+  - name: dim_coin
+    description: "One row per tracked cryptocurrency with latest symbol, name, and snapshot coverage."
+    columns:
+      - name: coin_id
+        description: "Primary key (CoinGecko ID)."
+        data_tests:
+          - not_null
+          - unique
+      - name: symbol
+        description: "Latest uppercase ticker symbol."
+        data_tests:
+          - not_null
+      - name: name
+        description: "Latest display name of the cryptocurrency."
+        data_tests:
+          - not_null
+
+  - name: fct_price_snapshot
+    description: "Clean price snapshot fact table at the grain of (coin_id, last_updated)."
+    columns:
+      - name: snapshot_id
+        description: "Unique surrogate key for each snapshot."
+        data_tests:
+          - not_null
+          - unique
+      - name: coin_id
+        description: "Foreign key to dim_coin."
+        data_tests:
+          - not_null
+      - name: current_price
+        description: "USD price at snapshot time (must be > 0)."
+        data_tests:
+          - not_null
+          - positive_value
+
+  - name: fct_hourly_summary
+    description: "Hourly open, high, low, close, average price, change amount, change percent, and snapshot count per coin."
+    columns:
+      - name: hourly_key
+        description: "Unique surrogate key for (coin_id, hour_start)."
+        data_tests:
+          - not_null
+          - unique
+      - name: open_price
+        description: "First price recorded in the hour."
+        data_tests:
+          - not_null
+          - positive_value
+      - name: close_price
+        description: "Last price recorded in the hour."
+        data_tests:
+          - not_null
+          - positive_value
+      - name: avg_price
+        description: "Average price recorded in the hour."
+        data_tests:
+          - not_null
+          - positive_value
+
+  - name: fct_daily_summary
+    description: "Daily open, high, low, close, average price, change amount, change percent, and snapshot count per coin."
+    columns:
+      - name: daily_key
+        description: "Unique surrogate key for (coin_id, price_date)."
+        data_tests:
+          - not_null
+          - unique
+      - name: open_price
+        description: "First price recorded on the UTC date."
+        data_tests:
+          - not_null
+          - positive_value
+      - name: close_price
+        description: "Last price recorded on the UTC date."
+        data_tests:
+          - not_null
+          - positive_value
+      - name: avg_price
+        description: "Average price recorded on the UTC date."
+        data_tests:
+          - not_null
+          - positive_value
+
+  - name: v_latest_prices
+    description: "View returning the single most recent price row for each tracked coin."
+    columns:
+      - name: coin_id
+        description: "Unique coin ID."
+        data_tests:
+          - not_null
+          - unique
+      - name: current_price
+        description: "Latest USD price (must be > 0)."
+        data_tests:
+          - not_null
+          - positive_value
