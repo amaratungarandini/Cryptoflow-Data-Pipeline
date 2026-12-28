@@ -1,0 +1,7 @@
+-- Custom generic dbt test: fails if any non-null value is <= 0.
+{% test positive_value(model, column_name) %}
+select {{ column_name }}
+from {{ model }}
+where {{ column_name }} is not null
+  and {{ column_name }} <= 0
+{% endtest %}
